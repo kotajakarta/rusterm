@@ -62,7 +62,7 @@ export function isAppShortcut(event: KeyboardEvent): boolean {
   if (event.ctrlKey && event.shiftKey && event.code === "KeyP") return true;
   if (!event.altKey || event.ctrlKey || event.metaKey) return false;
   if (event.shiftKey) return ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.code);
-  return ["KeyP", "KeyT", "KeyW", "KeyJ", "Equal", "Minus", "Digit0"].includes(event.code);
+  return ["KeyP", "KeyT", "KeyW", "KeyJ", "Equal", "Minus", "Digit0", "PageUp", "PageDown"].includes(event.code);
 }
 
 interface TerminalViewProps {

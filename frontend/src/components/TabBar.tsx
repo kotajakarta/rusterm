@@ -38,6 +38,16 @@ interface TabBarProps {
   onToggleSidebar?: () => void;
   updateInfo?: UpdateCheckResult | null;
   onOpenUpdate?: () => void;
+  multiPane?: boolean;
+  currentPage?: number;
+  totalPages?: number;
+  tabPages?: Map<string, number>;
+  onGoToPage?: (page: number) => void;
+  onAddPage?: () => void;
+  draggingTabId?: string | null;
+  onStartTabDrag?: (tabId: string) => void;
+  onEndDrag?: () => void;
+  onDropTabToPage?: (tabId: string, targetPage: number) => void;
 }
 
 const STATUS_LABEL: Record<Tab["status"], string> = {
@@ -77,11 +87,23 @@ export function TabBar({
   onToggleSidebar,
   updateInfo,
   onOpenUpdate,
+  multiPane = false,
+  currentPage = 0,
+  totalPages = 1,
+  tabPages,
+  onGoToPage,
+  onAddPage,
+  draggingTabId = null,
+  onStartTabDrag,
+  onEndDrag,
+  onDropTabToPage,
 }: TabBarProps) {
   const [showSnapPicker, setShowSnapPicker] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [showTabMenu, setShowTabMenu] = useState(false);
   const [tabMenuQuery, setTabMenuQuery] = useState("");
+  const [dragOverPage, setDragOverPage] = useState<number | null>(null);
+  const hoverPageTimerRef = useRef<number | null>(null);
   const [scrollState, setScrollState] = useState<TabScrollState>({
     hasOverflow: false,
     canScrollLeft: false,
@@ -105,6 +127,21 @@ export function TabBar({
     setManualRows(currentDims.rows);
     setManualCols(currentDims.cols);
   }, [currentDims.rows, currentDims.cols]);
+
+  const clearHoverPageTimer = useCallback(() => {
+    if (hoverPageTimerRef.current !== null) {
+      window.clearTimeout(hoverPageTimerRef.current);
+      hoverPageTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!draggingTabId) {
+      clearHoverPageTimer();
+      setDragOverPage(null);
+    }
+    return clearHoverPageTimer;
+  }, [draggingTabId, clearHoverPageTimer]);
 
   // Keep the active tab in view when the strip scrolls (many tabs on a narrow screen).
   useEffect(() => {
@@ -288,6 +325,7 @@ export function TabBar({
         >
           {tabs.map((tab) => {
             const server = servers.get(tab.serverId);
+            const tabPage = tabPages?.get(tab.id);
             return (
               <div
                 key={tab.id}
@@ -296,15 +334,37 @@ export function TabBar({
                 aria-selected={tab.id === activeId}
                 className={`tab${tab.id === activeId ? " is-active" : ""}${
                   visibleIds.has(tab.id) ? " is-visible" : ""
-                } status-${tab.status}`}
+                }${draggingTabId === tab.id ? " is-dragging" : ""} status-${tab.status}`}
                 style={{ ["--srv" as string]: serverColor(server?.color ?? "") }}
+                draggable={multiPane}
+                onDragStart={(e) => {
+                  if (!multiPane) return;
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest("button")) {
+                    e.preventDefault();
+                    return;
+                  }
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", tab.id);
+                  onStartTabDrag?.(tab.id);
+                }}
+                onDragEnd={() => onEndDrag?.()}
                 onClick={() => onSelect(tab.id)}
                 onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onSelect(tab.id)}
                 onAuxClick={(e) => e.button === 1 && onClose(tab.id)}
-                title={`${tab.title} (${STATUS_LABEL[tab.status]})`}
+                title={
+                  tabPage !== undefined
+                    ? `${tab.title} (Halaman ${tabPage + 1} · ${STATUS_LABEL[tab.status]})`
+                    : `${tab.title} (${STATUS_LABEL[tab.status]})`
+                }
               >
                 <span className="tab-status" aria-label={STATUS_LABEL[tab.status]} />
                 <span className="tab-title">{tab.title}</span>
+                {totalPages > 1 && tabPage !== undefined && (
+                  <span className="tab-page-badge" aria-label={`Halaman ${tabPage + 1}`}>
+                    H{tabPage + 1}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="tab-close"
@@ -409,6 +469,119 @@ export function TabBar({
           </div>
         )}
       </div>
+      {multiPane && tabs.length > 0 && onGoToPage && (
+        <div
+          className={`pane-pager${draggingTabId ? " is-drag-active" : ""}`}
+          role="group"
+          aria-label="Halaman panel terminal"
+        >
+          <button
+            type="button"
+            className="pane-pager-nav"
+            disabled={currentPage <= 0}
+            onClick={() => onGoToPage(currentPage - 1)}
+            title="Halaman panel sebelumnya (Alt+PageUp)"
+            aria-label="Halaman panel sebelumnya"
+          >
+            <Icon name="chevronLeft" size={12} />
+          </button>
+          {Array.from({ length: totalPages }, (_, pageIdx) => {
+            const isCurrent = pageIdx === currentPage;
+            const isOver = dragOverPage === pageIdx;
+            return (
+              <button
+                key={pageIdx}
+                type="button"
+                className={`pane-pager-btn${isCurrent ? " is-active" : ""}${isOver ? " is-drag-over" : ""}`}
+                aria-current={isCurrent ? "page" : undefined}
+                onClick={() => onGoToPage(pageIdx)}
+                onDragOver={(e) => {
+                  if (!draggingTabId) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dragOverPage !== pageIdx) {
+                    setDragOverPage(pageIdx);
+                    clearHoverPageTimer();
+                    if (!isCurrent) {
+                      hoverPageTimerRef.current = window.setTimeout(() => {
+                        onGoToPage(pageIdx);
+                        hoverPageTimerRef.current = null;
+                      }, 450);
+                    }
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverPage === pageIdx) {
+                    setDragOverPage(null);
+                    clearHoverPageTimer();
+                  }
+                }}
+                onDrop={(e) => {
+                  if (!draggingTabId) return;
+                  e.preventDefault();
+                  clearHoverPageTimer();
+                  setDragOverPage(null);
+                  onDropTabToPage?.(draggingTabId, pageIdx);
+                }}
+                title={
+                  draggingTabId
+                    ? `Lepaskan untuk memindahkan terminal ke Halaman ${pageIdx + 1} (tahan untuk membuka halaman)`
+                    : `Halaman panel ${pageIdx + 1}`
+                }
+              >
+                {pageIdx + 1}
+              </button>
+            );
+          })}
+          {onAddPage && (
+            <button
+              type="button"
+              className={`pane-pager-btn pane-pager-add${dragOverPage === totalPages ? " is-drag-over" : ""}`}
+              onClick={onAddPage}
+              onDragOver={(e) => {
+                if (!draggingTabId) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (dragOverPage !== totalPages) {
+                  setDragOverPage(totalPages);
+                  clearHoverPageTimer();
+                }
+              }}
+              onDragLeave={() => {
+                if (dragOverPage === totalPages) {
+                  setDragOverPage(null);
+                  clearHoverPageTimer();
+                }
+              }}
+              onDrop={(e) => {
+                if (!draggingTabId) return;
+                e.preventDefault();
+                clearHoverPageTimer();
+                setDragOverPage(null);
+                onDropTabToPage?.(draggingTabId, totalPages);
+              }}
+              title={
+                draggingTabId
+                  ? `Lepaskan untuk memindahkan terminal ke halaman baru (Halaman ${totalPages + 1})`
+                  : "Tambah halaman panel baru"
+              }
+              aria-label="Tambah halaman panel baru"
+            >
+              +
+            </button>
+          )}
+          <button
+            type="button"
+            className="pane-pager-nav"
+            disabled={currentPage >= totalPages - 1}
+            onClick={() => onGoToPage(currentPage + 1)}
+            title="Halaman panel berikutnya (Alt+PageDown)"
+            aria-label="Halaman panel berikutnya"
+          >
+            <Icon name="chevron" size={12} />
+          </button>
+        </div>
+      )}
       <div className="font-switch" role="group" aria-label="Ukuran huruf terminal">
         <button
           type="button"

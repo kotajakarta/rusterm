@@ -318,6 +318,35 @@ export function slotCount(layout: LayoutKind): number {
   return layoutDimensions(layout).slots;
 }
 
+export function pageSize(layout: LayoutKind): number {
+  return slotCount(layout);
+}
+
+export function pageCount(state: PaneState): number {
+  const perPage = pageSize(state.layout);
+  return Math.max(1, Math.ceil(state.slots.length / perPage));
+}
+
+export function currentPage(state: PaneState): number {
+  const perPage = pageSize(state.layout);
+  const total = pageCount(state);
+  return Math.max(0, Math.min(total - 1, Math.floor(state.focused / perPage)));
+}
+
+export function pageSlots(state: PaneState, page: number = currentPage(state)): (string | null)[] {
+  const perPage = pageSize(state.layout);
+  const start = Math.max(0, page) * perPage;
+  const slice = state.slots.slice(start, start + perPage);
+  while (slice.length < perPage) slice.push(null);
+  return slice;
+}
+
+export function slotPage(state: PaneState, tabId: string): number {
+  const idx = state.slots.indexOf(tabId);
+  if (idx === -1) return -1;
+  return Math.floor(idx / pageSize(state.layout));
+}
+
 export function emptyPanes(layout: LayoutKind): PaneState {
   return { layout, slots: Array<string | null>(slotCount(layout)).fill(null), focused: 0 };
 }
@@ -326,40 +355,255 @@ export function activeTabId(state: PaneState): string | null {
   return state.slots[state.focused] ?? null;
 }
 
+export function trimTrailingEmptyPages(state: PaneState): PaneState {
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1 || state.slots.length <= perPage) return state;
+
+  let slots = state.slots;
+  const activePage = currentPage(state);
+  while (slots.length > perPage) {
+    const lastPage = Math.floor((slots.length - 1) / perPage);
+    if (lastPage === activePage) break;
+    const start = lastPage * perPage;
+    const isEmpty = slots.slice(start, start + perPage).every((id) => id === null);
+    if (!isEmpty) break;
+    slots = slots.slice(0, start);
+  }
+  if (slots === state.slots) return state;
+  const focused = Math.min(state.focused, slots.length - 1);
+  return { ...state, slots, focused };
+}
+
 export function focusSlot(state: PaneState, index: number): PaneState {
   if (index < 0 || index >= state.slots.length || index === state.focused) return state;
-  return { ...state, focused: index };
+  return trimTrailingEmptyPages({ ...state, focused: index });
 }
 
-/** Focus the pane already showing the tab, or put the tab into the focused pane. */
+export function goToPage(state: PaneState, page: number): PaneState {
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1) return state;
+  const total = pageCount(state);
+  const clamped = Math.max(0, Math.min(total - 1, page));
+  const start = clamped * perPage;
+  const end = Math.min(state.slots.length, start + perPage);
+  let target = start;
+  for (let i = start; i < end; i += 1) {
+    if (state.slots[i] !== null) {
+      target = i;
+      break;
+    }
+  }
+  return trimTrailingEmptyPages({ ...state, focused: target });
+}
+
+export function addPage(state: PaneState): PaneState {
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1) return state;
+  const newStart = pageCount(state) * perPage;
+  const slots = [...state.slots];
+  while (slots.length < newStart + perPage) slots.push(null);
+  return { ...state, slots, focused: newStart };
+}
+
+/**
+ * Place a newly opened (or unslotted) tab into panes:
+ * - Single layout: replaces slot 0.
+ * - Multi-pane: if already in slots, focuses it; else fills focused slot if empty,
+ *   else first empty slot on current page, else first empty slot on any page,
+ *   else appends a new page and focuses its first slot.
+ */
+export function addTabToPanes(state: PaneState, tabId: string): PaneState {
+  const existing = state.slots.indexOf(tabId);
+  if (existing !== -1) return trimTrailingEmptyPages({ ...state, focused: existing });
+
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1) {
+    return { ...state, slots: [tabId], focused: 0 };
+  }
+
+  const slots = [...state.slots];
+  if (slots[state.focused] === null) {
+    slots[state.focused] = tabId;
+    return { ...state, slots };
+  }
+
+  const page = currentPage(state);
+  const pageStart = page * perPage;
+  const pageEnd = Math.min(slots.length, pageStart + perPage);
+  for (let i = pageStart; i < pageEnd; i += 1) {
+    if (slots[i] === null) {
+      slots[i] = tabId;
+      return { ...state, slots, focused: i };
+    }
+  }
+
+  const anyEmpty = slots.indexOf(null);
+  if (anyEmpty !== -1) {
+    slots[anyEmpty] = tabId;
+    return trimTrailingEmptyPages({ ...state, slots, focused: anyEmpty });
+  }
+
+  const newStart = pageCount(state) * perPage;
+  while (slots.length < newStart + perPage) slots.push(null);
+  slots[newStart] = tabId;
+  return { ...state, slots, focused: newStart };
+}
+
+/** Focus the pane already showing the tab, or put the tab into panes. */
 export function showTab(state: PaneState, tabId: string): PaneState {
   const existing = state.slots.indexOf(tabId);
-  if (existing !== -1) return { ...state, focused: existing };
-  const slots = [...state.slots];
-  slots[state.focused] = tabId;
-  return { ...state, slots };
+  if (existing !== -1) return trimTrailingEmptyPages({ ...state, focused: existing });
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1) {
+    return { ...state, slots: [tabId], focused: 0 };
+  }
+  return addTabToPanes(state, tabId);
 }
 
-/** Change the split; the focused tab stays visible and new panes get hidden tabs. */
+/** Swap two slots (or move into an empty slot) by global slot index. */
+export function moveOrSwapSlot(state: PaneState, fromIndex: number, toIndex: number): PaneState {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= state.slots.length ||
+    toIndex >= state.slots.length
+  ) {
+    return state;
+  }
+  const slots = [...state.slots];
+  const temp = slots[toIndex];
+  slots[toIndex] = slots[fromIndex];
+  slots[fromIndex] = temp;
+  return trimTrailingEmptyPages({ ...state, slots, focused: toIndex });
+}
+
+/**
+ * Move a tab onto targetPage (creating a new page if targetPage >= pageCount).
+ * Places into the first empty slot on targetPage, or swaps with its last slot if full.
+ */
+export function moveTabToPage(state: PaneState, tabId: string, targetPage: number): PaneState {
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1 || targetPage < 0) return state;
+
+  const fromIndex = state.slots.indexOf(tabId);
+  if (fromIndex === -1) return state;
+
+  const fromPage = Math.floor(fromIndex / perPage);
+  if (fromPage === targetPage) return state;
+
+  const slots = [...state.slots];
+  const neededLen = (targetPage + 1) * perPage;
+  while (slots.length < neededLen) slots.push(null);
+
+  const pageStart = targetPage * perPage;
+  const pageEnd = pageStart + perPage;
+  let targetIndex = -1;
+  for (let i = pageStart; i < pageEnd; i += 1) {
+    if (slots[i] === null) {
+      targetIndex = i;
+      break;
+    }
+  }
+
+  if (targetIndex !== -1) {
+    slots[targetIndex] = tabId;
+    slots[fromIndex] = null;
+  } else {
+    targetIndex = pageEnd - 1;
+    const displaced = slots[targetIndex];
+    slots[targetIndex] = tabId;
+    slots[fromIndex] = displaced;
+  }
+
+  return trimTrailingEmptyPages({ ...state, slots, focused: targetIndex });
+}
+
+/** Place any tab (already slotted or not) into a specific global slot index. */
+export function placeTabInSlot(state: PaneState, tabId: string, toIndex: number): PaneState {
+  if (toIndex < 0 || toIndex >= state.slots.length) return state;
+  const existing = state.slots.indexOf(tabId);
+  if (existing !== -1) {
+    return moveOrSwapSlot(state, existing, toIndex);
+  }
+  const perPage = pageSize(state.layout);
+  if (perPage <= 1) {
+    return { ...state, slots: [tabId], focused: 0 };
+  }
+
+  const slots = [...state.slots];
+  const displaced = slots[toIndex];
+  slots[toIndex] = tabId;
+  let next: PaneState = { ...state, slots, focused: toIndex };
+  if (displaced !== null) {
+    const emptyIdx = next.slots.indexOf(null);
+    if (emptyIdx !== -1) {
+      const updated = [...next.slots];
+      updated[emptyIdx] = displaced;
+      next = { ...next, slots: updated };
+    } else {
+      const newStart = pageCount(next) * perPage;
+      const updated = [...next.slots];
+      while (updated.length < newStart + perPage) updated.push(null);
+      updated[newStart] = displaced;
+      next = { ...next, slots: updated };
+    }
+  }
+  return trimTrailingEmptyPages(next);
+}
+
+/** Change the split; the focused tab stays visible and tabs distribute across pages. */
 export function setLayout(state: PaneState, layout: LayoutKind, tabIds: string[]): PaneState {
-  const count = slotCount(layout);
-  const slots = state.slots.slice(0, count);
-  while (slots.length < count) slots.push(null);
-  let focused = state.focused;
-  if (focused >= count) {
-    slots[count - 1] = state.slots[focused];
-    focused = count - 1;
+  const perPage = slotCount(layout);
+  const activeTab = activeTabId(state);
+
+  if (perPage <= 1) {
+    return { layout, slots: [activeTab ?? tabIds[0] ?? null], focused: 0 };
   }
-  const hidden = tabIds.filter((id) => !slots.includes(id));
-  for (let i = 0; i < slots.length && hidden.length > 0; i += 1) {
-    if (slots[i] === null) slots[i] = hidden.shift() ?? null;
+
+  // Preserve current page's visible tabs first, then other slotted tabs, then remaining tabIds.
+  const ordered: string[] = [];
+  const pushUnique = (id: string | null) => {
+    if (id !== null && !ordered.includes(id)) ordered.push(id);
+  };
+
+  if (activeTab !== null && state.focused >= perPage) {
+    pushUnique(activeTab);
   }
+  for (const id of pageSlots(state)) pushUnique(id);
+  for (const id of state.slots) pushUnique(id);
+  for (const id of tabIds) pushUnique(id);
+
+  // If current focused slot was within the new single-page size and had empty slots before it,
+  // keep the existing slot positions when there is only 1 page of tabs.
+  if (ordered.length <= perPage && state.slots.length <= perPage) {
+    const slots = state.slots.slice(0, perPage);
+    while (slots.length < perPage) slots.push(null);
+    let focused = state.focused;
+    if (focused >= perPage) {
+      slots[perPage - 1] = state.slots[focused] ?? null;
+      focused = perPage - 1;
+    }
+    const hidden = tabIds.filter((id) => !slots.includes(id));
+    for (let i = 0; i < slots.length && hidden.length > 0; i += 1) {
+      if (slots[i] === null) slots[i] = hidden.shift() ?? null;
+    }
+    return { layout, slots, focused };
+  }
+
+  const totalPages = Math.max(1, Math.ceil(ordered.length / perPage));
+  const slots: (string | null)[] = Array(totalPages * perPage).fill(null);
+  for (let i = 0; i < ordered.length; i += 1) {
+    slots[i] = ordered[i];
+  }
+
+  const focused = activeTab !== null ? Math.max(0, slots.indexOf(activeTab)) : 0;
   return { layout, slots, focused };
 }
 
 /**
- * Change layout specifically assigning the active tab to targetSlot.
- * Remaining slots are filled with previously visible tabs, then hidden tabs.
+ * Change layout specifically assigning the active tab to targetSlot on page 1.
+ * Remaining slots (and extra pages if needed) are filled with previously visible tabs, then hidden tabs.
  */
 export function setLayoutWithSlot(
   state: PaneState,
@@ -367,25 +611,29 @@ export function setLayoutWithSlot(
   targetSlot: number,
   allTabIds: string[],
 ): PaneState {
-  const count = slotCount(layout);
-  const clampedTarget = Math.max(0, Math.min(count - 1, targetSlot));
+  const perPage = slotCount(layout);
+  const clampedTarget = Math.max(0, Math.min(perPage - 1, targetSlot));
   const activeTab = activeTabId(state);
 
-  const slots: (string | null)[] = Array(count).fill(null);
-  slots[clampedTarget] = activeTab;
+  if (perPage <= 1) {
+    return { layout, slots: [activeTab ?? allTabIds[0] ?? null], focused: 0 };
+  }
 
-  // Tabs previously visible (excluding activeTab) to preserve where possible
   const otherPrevVisible = state.slots.filter(
     (id): id is string => id !== null && id !== activeTab,
   );
-  // Hidden tabs that were not visible
   const hiddenTabs = allTabIds.filter(
     (id) => id !== activeTab && !otherPrevVisible.includes(id),
   );
   const pool = [...otherPrevVisible, ...hiddenTabs];
 
-  for (let i = 0; i < count; i++) {
-    if (i !== clampedTarget && pool.length > 0) {
+  const totalTabs = (activeTab !== null ? 1 : 0) + pool.length;
+  const totalPages = Math.max(1, Math.ceil(totalTabs / perPage));
+  const slots: (string | null)[] = Array(totalPages * perPage).fill(null);
+  slots[clampedTarget] = activeTab;
+
+  for (let i = 0; i < slots.length && pool.length > 0; i += 1) {
+    if (i !== clampedTarget) {
       slots[i] = pool.shift() ?? null;
     }
   }
@@ -405,7 +653,30 @@ export function removeTab(state: PaneState, tabId: string, allTabIds: string[]):
   // Prefer the right-hand neighbour in the tab bar, then the left one.
   const replacement =
     hidden.find((id) => allTabIds.indexOf(id) > index) ?? hidden[hidden.length - 1] ?? null;
-  return { ...state, slots: state.slots.map((id) => (id === tabId ? replacement : id)) };
+  const slots = state.slots.map((id) => (id === tabId ? replacement : id));
+  let next: PaneState = { ...state, slots };
+
+  const perPage = pageSize(state.layout);
+  if (perPage > 1 && pageCount(next) > 1) {
+    const page = currentPage(next);
+    const currentEmpty = pageSlots(next, page).every((id) => id === null);
+    if (currentEmpty) {
+      // Jump to the nearest earlier (or later) non-empty page
+      let fallbackSlot = -1;
+      for (let i = page * perPage - 1; i >= 0; i -= 1) {
+        if (slots[i] !== null) {
+          fallbackSlot = i;
+          break;
+        }
+      }
+      if (fallbackSlot === -1) {
+        fallbackSlot = slots.findIndex((id) => id !== null);
+      }
+      next = { ...next, focused: fallbackSlot !== -1 ? fallbackSlot : 0 };
+    }
+    next = trimTrailingEmptyPages(next);
+  }
+  return next;
 }
 
 export const DEFAULT_FONT_SIZE = 14;

@@ -5,14 +5,24 @@ import { findPathBookmark, folderTitle } from "./fileBookmarks";
 import { serverColor } from "./format";
 import {
   activeTabId,
+  addPage,
+  addTabToPanes,
   type BookmarkUsageMap,
   clampFontSize,
   COMMON_SERVER_PATHS,
+  currentPage,
   DEFAULT_FONT_SIZE,
   emptyPanes,
   focusSlot,
   getLayoutDefinition,
+  goToPage,
   LAYOUTS,
+  moveOrSwapSlot,
+  moveTabToPage,
+  pageCount,
+  pageSize,
+  pageSlots,
+  placeTabInSlot,
   SNAP_LAYOUTS,
   rankFrequentBookmarks,
   recordBookmarkUse,
@@ -21,6 +31,7 @@ import {
   setLayout,
   setLayoutWithSlot,
   showTab,
+  slotPage,
   stepFontSize,
   type LayoutKind,
   type PaneState,
@@ -176,12 +187,33 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
     () => new Set(tabs.flatMap((t) => (t.bookmarkId !== null ? [t.bookmarkId] : []))),
     [tabs],
   );
-  const visibleIds = useMemo(() => new Set(panes.slots.filter((id): id is string => id !== null)), [panes]);
+  const perPage = pageSize(panes.layout);
+  const activePage = currentPage(panes);
+  const totalPages = pageCount(panes);
+  const activePageSlots = useMemo(() => pageSlots(panes, activePage), [panes, activePage]);
+  const visibleIds = useMemo(
+    () => new Set(activePageSlots.filter((id): id is string => id !== null)),
+    [activePageSlots],
+  );
+  const tabPageMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (totalPages > 1) {
+      for (const tab of tabs) {
+        const page = slotPage(panes, tab.id);
+        if (page !== -1) map.set(tab.id, page);
+      }
+    }
+    return map;
+  }, [panes, tabs, totalPages]);
   const activeId = activeTabId(panes);
   const activeTab = tabs.find((t) => t.id === activeId) ?? null;
   const selectedServer = selectedServerId !== null ? (serverMap.get(selectedServerId) ?? null) : null;
-  const multiPane = panes.slots.length > 1;
+  const multiPane = perPage > 1;
   const layoutDef = getLayoutDefinition(panes.layout);
+  const [dragPayload, setDragPayload] = useState<
+    { kind: "slot"; fromIndex: number; tabId: string } | { kind: "tab"; tabId: string } | null
+  >(null);
+  const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
   const [colSizes, setColSizes] = useState<number[]>(() => [...layoutDef.defaultCols]);
   const [rowSizes, setRowSizes] = useState<number[]>(() => [...layoutDef.defaultRows]);
   const [dragging, setDragging] = useState<{
@@ -425,7 +457,7 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
         session: 0,
       };
       setTabs((prev) => [...prev, tab]);
-      setPanes((prev) => showTab(prev, tab.id));
+      setPanes((prev) => addTabToPanes(prev, tab.id));
       setSelectedServerId(serverId);
     },
     [serverMap, bookmarkMap, tabs, selectTab, bumpBookmarkUsage],
@@ -460,7 +492,7 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
           session: 0,
         };
         setTabs((prev) => [...prev, tab]);
-        setPanes((prev) => showTab(prev, tab.id));
+        setPanes((prev) => addTabToPanes(prev, tab.id));
         setSelectedServerId(serverId);
       } catch (err) {
         setLoadError(errorMessage(err));
@@ -496,7 +528,7 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
         session: 0,
       };
       setTabs((prev) => [...prev, tab]);
-      setPanes((prev) => showTab(prev, tab.id));
+      setPanes((prev) => addTabToPanes(prev, tab.id));
       setSelectedServerId(serverId);
     },
     [bookmarks, openTab, serverMap],
@@ -549,6 +581,49 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
       if (tab) setSelectedServerId(tab.serverId);
     },
     [panes, tabs],
+  );
+
+  const handleGoToPage = useCallback((page: number) => {
+    setMaximizedTabId(null);
+    setPanes((prev) => goToPage(prev, page));
+  }, []);
+
+  const handleAddPage = useCallback(() => {
+    setMaximizedTabId(null);
+    setPanes((prev) => addPage(prev));
+  }, []);
+
+  const handleMoveTabToPage = useCallback((tabId: string, targetPage: number) => {
+    setMaximizedTabId(null);
+    setPanes((prev) => {
+      if (prev.slots.includes(tabId)) {
+        return moveTabToPage(prev, tabId, targetPage);
+      }
+      const per = pageSize(prev.layout);
+      const nextWithPage = targetPage >= pageCount(prev) ? addPage(prev) : goToPage(prev, targetPage);
+      const start = Math.max(0, targetPage) * per;
+      const emptyOffset = pageSlots(nextWithPage, targetPage).indexOf(null);
+      const targetIndex = start + (emptyOffset !== -1 ? emptyOffset : per - 1);
+      return placeTabInSlot(nextWithPage, tabId, targetIndex);
+    });
+    setDragPayload(null);
+    setDragOverSlot(null);
+  }, []);
+
+  const handleDropOnSlot = useCallback(
+    (globalSlotIndex: number) => {
+      if (!dragPayload) return;
+      setMaximizedTabId(null);
+      setPanes((prev) => {
+        if (dragPayload.kind === "slot") {
+          return moveOrSwapSlot(prev, dragPayload.fromIndex, globalSlotIndex);
+        }
+        return placeTabInSlot(prev, dragPayload.tabId, globalSlotIndex);
+      });
+      setDragPayload(null);
+      setDragOverSlot(null);
+    },
+    [dragPayload],
   );
 
   const setTabStatus = useCallback((id: string, status: TabStatus) => {
@@ -731,6 +806,7 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
     closeTab,
     selectTab,
     focusPane,
+    handleGoToPage,
     dialog,
     handleStepFontSize,
     handleResetFontSize,
@@ -743,6 +819,7 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
     closeTab,
     selectTab,
     focusPane,
+    handleGoToPage,
     dialog,
     handleStepFontSize,
     handleResetFontSize,
@@ -799,6 +876,20 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
         case "ArrowUp":
           cyclePanes(-1);
           break;
+        case "PageDown": {
+          const total = pageCount(state.panes);
+          if (total > 1) {
+            state.handleGoToPage((currentPage(state.panes) + 1) % total);
+          }
+          break;
+        }
+        case "PageUp": {
+          const total = pageCount(state.panes);
+          if (total > 1) {
+            state.handleGoToPage((currentPage(state.panes) - 1 + total) % total);
+          }
+          break;
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1067,6 +1158,19 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           updateInfo={shouldShowHeaderUpdate(updateInfo) ? updateInfo : null}
           onOpenUpdate={() => setDialog({ kind: "update" })}
+          multiPane={multiPane}
+          currentPage={activePage}
+          totalPages={totalPages}
+          tabPages={tabPageMap}
+          onGoToPage={handleGoToPage}
+          onAddPage={handleAddPage}
+          draggingTabId={dragPayload?.tabId ?? null}
+          onStartTabDrag={(tabId) => setDragPayload({ kind: "tab", tabId })}
+          onEndDrag={() => {
+            setDragPayload(null);
+            setDragOverSlot(null);
+          }}
+          onDropTabToPage={handleMoveTabToPage}
         />
 
         {workspaceMode === "files" && (
@@ -1141,49 +1245,125 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
             }}
           >
             {!(maximizedTabId && visibleIds.has(maximizedTabId)) &&
-              panes.slots.map((id, index) =>
-                id === null ? (
+              activePageSlots.map((id, localIndex) => {
+                if (id !== null) return null;
+                const globalIndex = activePage * perPage + localIndex;
+                const isOver = dragPayload !== null && dragOverSlot === globalIndex;
+                return (
                   <div
-                    key={`empty-${index}`}
-                    className={`pane-empty${multiPane && index === panes.focused ? " is-focused" : ""}`}
-                    style={{ gridArea: `p${index}` }}
-                    onMouseDown={() => focusPane(index)}
+                    key={`empty-${globalIndex}`}
+                    className={`pane-empty${multiPane && globalIndex === panes.focused ? " is-focused" : ""}${
+                      isOver ? " is-drag-over" : ""
+                    }`}
+                    style={{ gridArea: `p${localIndex}` }}
+                    onMouseDown={() => focusPane(globalIndex)}
+                    onDragOver={(e) => {
+                      if (!dragPayload) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverSlot !== globalIndex) setDragOverSlot(globalIndex);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverSlot === globalIndex) setDragOverSlot(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOnSlot(globalIndex);
+                    }}
                   >
-                    <p>Panel kosong. Klik panel ini, lalu pilih tab atau path untuk ditampilkan di sini.</p>
+                    <p>
+                      {isOver
+                        ? "Lepaskan di sini untuk memindahkan terminal"
+                        : "Panel kosong. Klik panel ini, lalu pilih tab atau seret terminal ke sini."}
+                    </p>
                   </div>
-                ) : null,
-              )}
+                );
+              })}
 
             {tabs.map((tab) => {
               const server = serverMap.get(tab.serverId);
               const bookmark = tab.bookmarkId !== null ? bookmarkMap.get(tab.bookmarkId) : undefined;
-              const slot = panes.slots.indexOf(tab.id);
+              const globalSlot = panes.slots.indexOf(tab.id);
+              const onActivePage =
+                globalSlot >= activePage * perPage && globalSlot < (activePage + 1) * perPage;
+              const localSlot = onActivePage ? globalSlot - activePage * perPage : -1;
               const isSomeMaximized = maximizedTabId !== null && visibleIds.has(maximizedTabId);
               const isThisMaximized = isSomeMaximized && maximizedTabId === tab.id;
-              const visible = isSomeMaximized ? isThisMaximized : slot !== -1;
-              const focused = visible && (isThisMaximized || slot === panes.focused);
+              const visible = isSomeMaximized ? isThisMaximized : onActivePage;
+              const focused = visible && (isThisMaximized || globalSlot === panes.focused);
               const hasPaths = bookmarks.some((b) => b.server_id === tab.serverId);
+              const isDraggingThis = dragPayload?.tabId === tab.id;
+              const isDragOverThis =
+                visible &&
+                !isSomeMaximized &&
+                dragPayload !== null &&
+                dragPayload.tabId !== tab.id &&
+                dragOverSlot === globalSlot;
               return (
                 <section
                   key={tab.id}
                   className={`pane${visible ? " is-visible" : ""}${multiPane && focused ? " is-focused" : ""}${
                     broadcastMode && visible && multiPane ? " is-broadcast" : ""
-                  }`}
+                  }${isDraggingThis ? " is-dragging" : ""}${isDragOverThis ? " is-drag-over" : ""}`}
                   style={{
                     ["--srv" as string]: serverColor(server?.color ?? ""),
-                    gridArea: isThisMaximized ? "pmax" : visible ? `p${slot}` : undefined,
+                    gridArea: isThisMaximized ? "pmax" : visible ? `p${localSlot}` : undefined,
                   }}
                   aria-label={tab.title}
                   aria-hidden={!visible}
-                  onMouseDown={() => slot !== -1 && focusPane(slot)}
+                  onMouseDown={() => globalSlot !== -1 && focusPane(globalSlot)}
+                  onDragOver={(e) => {
+                    if (!dragPayload || !visible || isSomeMaximized || globalSlot === -1) return;
+                    if (dragPayload.tabId === tab.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverSlot !== globalSlot) setDragOverSlot(globalSlot);
+                  }}
+                  onDragLeave={(e) => {
+                    if (
+                      dragOverSlot === globalSlot &&
+                      !e.currentTarget.contains(e.relatedTarget as Node | null)
+                    ) {
+                      setDragOverSlot(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!dragPayload || !visible || isSomeMaximized || globalSlot === -1) return;
+                    e.preventDefault();
+                    handleDropOnSlot(globalSlot);
+                  }}
                 >
                   <header
-                    className="pane-head"
+                    className={`pane-head${multiPane && !isSomeMaximized ? " is-draggable" : ""}`}
+                    draggable={multiPane && !isSomeMaximized}
+                    onDragStart={(e) => {
+                      if (!multiPane || isSomeMaximized || globalSlot === -1) {
+                        e.preventDefault();
+                        return;
+                      }
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest("button")) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", tab.id);
+                      setDragPayload({ kind: "slot", fromIndex: globalSlot, tabId: tab.id });
+                    }}
+                    onDragEnd={() => {
+                      setDragPayload(null);
+                      setDragOverSlot(null);
+                    }}
                     onDoubleClick={() => {
                       if (multiPane) {
                         setMaximizedTabId((prev) => (prev === tab.id ? null : tab.id));
                       }
                     }}
+                    title={
+                      multiPane && !isSomeMaximized
+                        ? "Seret header untuk memindahkan panel (klik ganda untuk maximize)"
+                        : undefined
+                    }
                   >
                     <span className={`tab-status status-dot-${tab.status}`} aria-hidden="true" />
                     <span className="pane-server">{server?.name ?? "Server dihapus"}</span>

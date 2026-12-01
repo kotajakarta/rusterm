@@ -3,15 +3,25 @@ import { test } from "node:test";
 
 import {
   activeTabId,
+  addPage,
+  addTabToPanes,
+  currentPage,
   defaultTrackSizes,
   emptyPanes,
   focusSlot,
+  goToPage,
   gridTemplateAreasFor,
   layoutDimensions,
+  moveOrSwapSlot,
+  moveTabToPage,
+  pageCount,
+  pageSlots,
+  placeTabInSlot,
   removeTab,
   resizeTrack,
   setLayout,
   showTab,
+  slotPage,
 } from "../src/layout.ts";
 
 test("single layout: showing a tab replaces the visible one", () => {
@@ -57,7 +67,8 @@ test("shrinking keeps the focused tab visible", () => {
   assert.deepEqual(s.slots, ["d"]);
   assert.equal(s.focused, 0);
   s = setLayout(setLayout(s, "4", ["a", "b", "c", "d"]), "2h", ["a", "b", "c", "d"]);
-  assert.deepEqual(s.slots, ["d", "a"]);
+  assert.deepEqual(pageSlots(s), ["d", "a"]);
+  assert.deepEqual(s.slots, ["d", "a", "b", "c"]);
 });
 
 test("closing a visible tab shows a hidden neighbour, or leaves the pane empty", () => {
@@ -217,6 +228,129 @@ test("rankFrequentBookmarks sorts bookmarks by usage count descending and preser
   assert.equal(ranked[1].useCount, 1);
   assert.equal(ranked[2].useCount, 0);
 });
+
+test("pagination: adding 5th and 6th tabs in 2x2 layout spills onto page 2", () => {
+  let s = emptyPanes("4");
+  for (const id of ["t1", "t2", "t3", "t4"]) {
+    s = addTabToPanes(s, id);
+  }
+  assert.equal(pageCount(s), 1);
+  assert.equal(currentPage(s), 0);
+  assert.deepEqual(pageSlots(s), ["t1", "t2", "t3", "t4"]);
+
+  // 5th tab creates page 2 and focuses it
+  s = addTabToPanes(s, "t5");
+  assert.equal(pageCount(s), 2);
+  assert.equal(currentPage(s), 1);
+  assert.equal(s.focused, 4);
+  assert.deepEqual(pageSlots(s), ["t5", null, null, null]);
+
+  // 6th tab fills next empty slot on page 2
+  s = addTabToPanes(s, "t6");
+  assert.equal(pageCount(s), 2);
+  assert.equal(currentPage(s), 1);
+  assert.equal(s.focused, 5);
+  assert.deepEqual(pageSlots(s), ["t5", "t6", null, null]);
+  assert.equal(slotPage(s, "t1"), 0);
+  assert.equal(slotPage(s, "t6"), 1);
+
+  // Clicking a tab from page 1 jumps back to page 1
+  s = showTab(s, "t2");
+  assert.equal(currentPage(s), 0);
+  assert.equal(s.focused, 1);
+});
+
+test("pagination: goToPage, addPage, and trimming trailing empty pages", () => {
+  let s = emptyPanes("2v");
+  s = addTabToPanes(s, "a");
+  s = addTabToPanes(s, "b");
+  assert.equal(pageCount(s), 1);
+
+  // Manually adding an empty page keeps it alive while active
+  s = addPage(s);
+  assert.equal(pageCount(s), 2);
+  assert.equal(currentPage(s), 1);
+  assert.deepEqual(pageSlots(s), [null, null]);
+
+  // Navigating back to page 0 trims the empty trailing page
+  s = goToPage(s, 0);
+  assert.equal(pageCount(s), 1);
+  assert.equal(currentPage(s), 0);
+  assert.equal(activeTabId(s), "a");
+});
+
+test("pagination: closing last tab on page 2 returns focus to page 1 and trims page 2", () => {
+  let s = emptyPanes("2v");
+  s = addTabToPanes(s, "a");
+  s = addTabToPanes(s, "b");
+  s = addTabToPanes(s, "c");
+  assert.equal(pageCount(s), 2);
+  assert.equal(currentPage(s), 1);
+
+  s = removeTab(s, "c", ["a", "b", "c"]);
+  assert.equal(pageCount(s), 1);
+  assert.equal(currentPage(s), 0);
+  assert.deepEqual(s.slots, ["a", "b"]);
+});
+
+test("relocation: moveOrSwapSlot swaps occupied slots and moves into empty slots", () => {
+  let s = emptyPanes("4");
+  s = addTabToPanes(s, "t1");
+  s = addTabToPanes(s, "t2");
+  // Swap t1 (0) and t2 (1)
+  s = moveOrSwapSlot(s, 0, 1);
+  assert.deepEqual(s.slots, ["t2", "t1", null, null]);
+  assert.equal(s.focused, 1);
+
+  // Move t1 (1) into empty slot 3
+  s = moveOrSwapSlot(s, 1, 3);
+  assert.deepEqual(s.slots, ["t2", null, null, "t1"]);
+  assert.equal(s.focused, 3);
+});
+
+test("relocation: moveTabToPage moves across pages, creates new page, and swaps when full", () => {
+  let s = emptyPanes("2v");
+  s = addTabToPanes(s, "t1");
+  s = addTabToPanes(s, "t2");
+  s = addTabToPanes(s, "t3"); // page 2: ["t3", null]
+
+  // Move t1 from page 0 to page 1 (has empty slot at index 3)
+  s = moveTabToPage(s, "t1", 1);
+  assert.deepEqual(s.slots, [null, "t2", "t3", "t1"]);
+  assert.equal(currentPage(s), 1);
+  assert.equal(s.focused, 3);
+
+  // Move t2 from page 0 to page 1 (now full -> swaps with last slot of page 1 = t1)
+  s = moveTabToPage(s, "t2", 1);
+  assert.deepEqual(s.slots, [null, "t1", "t3", "t2"]);
+  assert.equal(currentPage(s), 1);
+  assert.equal(s.focused, 3);
+
+  // Move t3 to a brand new page 2
+  s = moveTabToPage(s, "t3", 2);
+  assert.equal(pageCount(s), 3);
+  assert.equal(currentPage(s), 2);
+  assert.deepEqual(pageSlots(s), ["t3", null]);
+});
+
+test("relocation: placeTabInSlot places an unslotted or existing tab into a specific slot", () => {
+  let s = emptyPanes("2v");
+  s = addTabToPanes(s, "t1");
+  s = addTabToPanes(s, "t2");
+
+  // Existing tab t1 dragged to slot 1 swaps them
+  s = placeTabInSlot(s, "t1", 1);
+  assert.deepEqual(s.slots, ["t2", "t1"]);
+  assert.equal(s.focused, 1);
+
+  // New tab t3 placed at slot 0 displaces t2 into next page
+  s = placeTabInSlot(s, "t3", 0);
+  assert.equal(s.slots[0], "t3");
+  assert.equal(s.slots[1], "t1");
+  assert.equal(s.slots[2], "t2");
+  assert.equal(s.focused, 0);
+});
+
 
 
 
