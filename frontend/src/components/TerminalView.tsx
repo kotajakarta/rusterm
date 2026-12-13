@@ -14,6 +14,7 @@ import {
 } from "../lineEdit";
 import { applyModifiers, specialKeySequence, type ModifierState, type SpecialKey } from "../mobileKeys";
 import { formatPastedPaths, pickImages } from "../paste";
+import { STALE_MODES_RESET } from "../terminalModes";
 import { findBufferMatches, stepMatchIndex, type BufferSearchMatch } from "../terminalSearch";
 import type { ControlMessage, Tab, TabStatus } from "../types";
 import { Icon } from "./Icon";
@@ -550,7 +551,7 @@ export function TerminalView({
     const finish = (status: TabStatus, line: string) => {
       if (finished) return;
       finished = true;
-      term.write(`\r\n${line}\r\n${DIM}Tekan Enter untuk menyambung ulang.${RESET}\r\n`);
+      term.write(`${STALE_MODES_RESET}\r\n${line}\r\n${DIM}Tekan Enter untuk menyambung ulang.${RESET}\r\n`);
       setStatus(status);
     };
 
