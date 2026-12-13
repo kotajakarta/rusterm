@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 
 import { api, errorMessage, openExternal, terminalSocketUrl } from "../api";
+import { canReadClipboard, copyToClipboard } from "../clipboard";
 import {
   deleteCommandSequence,
   deleteSelectionSequence,
@@ -14,6 +16,7 @@ import {
 } from "../lineEdit";
 import { applyModifiers, specialKeySequence, type ModifierState, type SpecialKey } from "../mobileKeys";
 import { formatPastedPaths, pickImages } from "../paste";
+import { movedBeyond, screenLines, visibleText } from "../terminalCopy";
 import { STALE_MODES_RESET } from "../terminalModes";
 import { findBufferMatches, stepMatchIndex, type BufferSearchMatch } from "../terminalSearch";
 import type { ControlMessage, Tab, TabStatus } from "../types";
@@ -56,6 +59,8 @@ export interface TerminalController {
   pasteFiles: (files: File[]) => void;
   focus: () => void;
   openSearch: () => void;
+  /** Copies the selection, or the visible screen when nothing is selected. */
+  copy: () => void;
 }
 
 /** Alt-based shortcuts handled by App; browsers reserve most Ctrl combinations. */
@@ -86,25 +91,22 @@ interface TerminalViewProps {
   registerController?: (tabId: string, controller: TerminalController | null) => void;
 }
 
-async function copyText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand("copy");
-    area.remove();
-  }
-}
-
 interface Notice {
-  kind: "busy" | "bad";
+  kind: "busy" | "bad" | "ok";
   text: string;
 }
 
+interface ContextMenu {
+  x: number;
+  y: number;
+  hasSelection: boolean;
+}
+
 const NOTICE_MS = 5000;
+const OK_NOTICE_MS = 1500;
+/** Context menu box size, to keep it inside the window. */
+const MENU_W = 210;
+const MENU_H = 170;
 /** Pointer travel (px) still treated as a click rather than a drag-select. */
 const CLICK_SLOP_PX = 4;
 /** Finger travel (px) before a touch counts as a scroll rather than a tap. */
@@ -144,6 +146,7 @@ export function TerminalView({
   const [searchMatches, setSearchMatches] = useState<BufferSearchMatch[]>([]);
   const [searchIndex, setSearchIndex] = useState(-1);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [menu, setMenu] = useState<ContextMenu | null>(null);
   const openSearchRef = useRef<() => void>(() => {});
   const callbacks = useRef({ onStatus, onReconnect, onActivity, onConsumeModifiers, onStepFontSize, onBroadcastData });
   callbacks.current = { onStatus, onReconnect, onActivity, onConsumeModifiers, onStepFontSize, onBroadcastData };
@@ -158,6 +161,36 @@ export function TerminalView({
   const send = (payload: object) => {
     const ws = socketRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+  };
+
+  /** Copies `text`, puts keyboard focus back in the terminal and says whether it worked. */
+  const copyAndReport = (text: string) => {
+    if (!text) return;
+    void copyToClipboard(text).then((ok) => {
+      setNotice(
+        ok
+          ? { kind: "ok", text: "Tersalin ke clipboard" }
+          : { kind: "bad", text: "Gagal menyalin ke clipboard. Blok teks lalu tekan Ctrl+C." },
+      );
+    });
+    termRef.current?.focus();
+  };
+
+  /** The rows on screen, soft wraps joined, trailing blanks dropped. */
+  const screenText = (term: Terminal): string => {
+    const buf = term.buffer.active;
+    const rows = [];
+    for (let i = buf.viewportY; i < buf.viewportY + term.rows; i++) {
+      const line = buf.getLine(i);
+      if (line) rows.push({ text: line.translateToString(false), wrapped: line.isWrapped });
+    }
+    return visibleText(screenLines(rows));
+  };
+
+  const copySelectionOrScreen = () => {
+    const term = termRef.current;
+    if (!term) return;
+    copyAndReport(term.hasSelection() ? term.getSelection() : screenText(term));
   };
 
   const safeFit = () => {
@@ -211,7 +244,7 @@ export function TerminalView({
       // Ctrl+C copies when text is selected; otherwise it is sent as ^C (interrupt).
       if (event.ctrlKey && !event.altKey && event.code === "KeyC" && (event.shiftKey || term.hasSelection())) {
         const selection = term.getSelection();
-        if (selection) void copyText(selection);
+        if (selection) copyAndReport(selection);
         term.clearSelection();
         event.preventDefault();
         return false;
@@ -339,6 +372,98 @@ export function TerminalView({
     let pressAt: { x: number; y: number } | null = null;
     const onMouseDown = (event: MouseEvent) => {
       pressAt = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+    };
+
+    // When the remote program tracks the mouse (Claude Code, agy, vim, htop…) xterm sends
+    // every press to it and a plain drag selects nothing; only Shift+drag would. Here a
+    // press is held back until it is clear what it is: moving past the click slop starts
+    // a selection (replayed as Shift+press, which xterm treats as forced selection), and
+    // a release without moving replays the click for the program.
+    const screenEl = () => term.element?.querySelector<HTMLElement>(".xterm-screen") ?? null;
+    const tracksMouse = () => term.modes.mouseTrackingMode !== "none";
+    let held: { x: number; y: number; screenX: number; screenY: number; target: EventTarget } | null = null;
+    const replay = (type: "mousedown" | "mouseup", target: EventTarget, at: MouseEvent | NonNullable<typeof held>, shift: boolean) => {
+      target.dispatchEvent(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          detail: 1,
+          button: 0,
+          buttons: type === "mousedown" ? 1 : 0,
+          clientX: "clientX" in at ? at.clientX : at.x,
+          clientY: "clientY" in at ? at.clientY : at.y,
+          screenX: at.screenX,
+          screenY: at.screenY,
+          shiftKey: shift,
+        }),
+      );
+    };
+    const releaseHeld = () => {
+      held = null;
+      document.removeEventListener("mousemove", onHeldMove, true);
+      document.removeEventListener("mouseup", onHeldUp, true);
+    };
+    const onHeldMove = (event: MouseEvent) => {
+      const press = held;
+      if (!press || !movedBeyond(press, { x: event.clientX, y: event.clientY }, CLICK_SLOP_PX)) return;
+      releaseHeld();
+      replay("mousedown", press.target, press, true);
+    };
+    const onHeldUp = (event: MouseEvent) => {
+      const press = held;
+      if (!press) return;
+      releaseHeld();
+      replay("mousedown", press.target, press, false);
+      replay("mouseup", press.target, event, false);
+    };
+    // Set by a left press; the release then auto-copies whatever the mouse selected.
+    let mouseSelecting = false;
+    const onMouseDownCapture = (event: MouseEvent) => {
+      if (!event.isTrusted) return;
+      setMenu(null);
+      const screen = screenEl();
+      const onScreen = !!screen && event.target instanceof Node && screen.contains(event.target);
+      if (event.button === 0) mouseSelecting = true;
+      if (!onScreen || !tracksMouse()) return;
+      // Right button: our context menu replaces the program's right click.
+      if (event.button === 2) {
+        event.stopPropagation();
+        return;
+      }
+      if (event.button !== 0 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.detail > 1 || !event.target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      term.focus();
+      held = { x: event.clientX, y: event.clientY, screenX: event.screenX, screenY: event.screenY, target: event.target };
+      document.addEventListener("mousemove", onHeldMove, true);
+      document.addEventListener("mouseup", onHeldUp, true);
+    };
+    // Copy on select, like terminals on Linux. Deferred so xterm's own mouseup has
+    // finished the selection (and a plain click has cleared it).
+    let autoCopyTimer = 0;
+    const onDocumentMouseUp = (event: MouseEvent) => {
+      if (!mouseSelecting || event.button !== 0) return;
+      mouseSelecting = false;
+      window.clearTimeout(autoCopyTimer);
+      autoCopyTimer = window.setTimeout(() => {
+        // A click that jitters across a cell edge selects one character; copying that
+        // would silently replace whatever the user had on the clipboard.
+        const selection = term.getSelection();
+        if (selection.length > 1 && selection.trim().length > 0) copyAndReport(selection);
+      }, 0);
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      // Shift+right-click keeps the browser's own menu (its Paste works over plain HTTP).
+      if (event.shiftKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenu({
+        x: Math.max(8, Math.min(event.clientX, window.innerWidth - MENU_W)),
+        y: Math.max(8, Math.min(event.clientY, window.innerHeight - MENU_H)),
+        hasSelection: term.hasSelection(),
+      });
     };
     // mouseup, not click: any pointer movement while pressed makes xterm redraw the
     // rows under it, and the browser then never fires click.
@@ -468,6 +593,10 @@ export function TerminalView({
     host.addEventListener("drop", onDrop);
     host.addEventListener("mousedown", onMouseDown);
     host.addEventListener("mouseup", onMouseUp);
+    // Capture phase: runs before xterm's mouse reporting and selection listeners.
+    host.addEventListener("mousedown", onMouseDownCapture, true);
+    host.addEventListener("contextmenu", onContextMenu, true);
+    document.addEventListener("mouseup", onDocumentMouseUp);
     // Capture phase: runs before (and stops) xterm's listeners on its own element.
     host.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
     host.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
@@ -510,6 +639,7 @@ export function TerminalView({
       },
       focus: () => term.focus(),
       openSearch: () => openSearchRef.current(),
+      copy: () => copySelectionOrScreen(),
     });
 
     return () => {
@@ -520,6 +650,11 @@ export function TerminalView({
       host.removeEventListener("drop", onDrop);
       host.removeEventListener("mousedown", onMouseDown);
       host.removeEventListener("mouseup", onMouseUp);
+      host.removeEventListener("mousedown", onMouseDownCapture, true);
+      host.removeEventListener("contextmenu", onContextMenu, true);
+      document.removeEventListener("mouseup", onDocumentMouseUp);
+      releaseHeld();
+      window.clearTimeout(autoCopyTimer);
       host.removeEventListener("touchstart", onTouchStart, true);
       host.removeEventListener("touchmove", onTouchMove, true);
       host.removeEventListener("touchend", onTouchEnd, true);
@@ -615,10 +750,50 @@ export function TerminalView({
   }, [visible, focused]);
 
   useEffect(() => {
-    if (notice?.kind !== "bad") return;
-    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    if (notice?.kind !== "bad" && notice?.kind !== "ok") return;
+    const timer = window.setTimeout(() => setNotice(null), notice.kind === "ok" ? OK_NOTICE_MS : NOTICE_MS);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // The context menu closes on any press outside it, Escape, scrolling or resizing.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenu(null);
+        termRef.current?.focus();
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+
+  const pasteFromMenu = () => {
+    const term = termRef.current;
+    if (!term || statusRef.current !== "connected") return;
+    navigator.clipboard
+      .readText()
+      .then((text) => {
+        if (text && termRef.current === term) term.paste(text);
+        term.focus();
+      })
+      .catch(() => setNotice({ kind: "bad", text: "Tidak bisa membaca clipboard. Pakai Ctrl+V untuk menempel." }));
+  };
+
+  const runMenu = (action: () => void) => {
+    setMenu(null);
+    action();
+    termRef.current?.focus();
+  };
 
   const applyMatchSelection = (match: BufferSearchMatch | undefined) => {
     const term = termRef.current;
@@ -734,10 +909,60 @@ export function TerminalView({
       )}
       <div className="terminal-host" ref={containerRef} />
       {notice && (
-        <div className={`terminal-toast ${notice.kind === "bad" ? "is-bad" : ""}`} role="status">
+        <div className={`terminal-toast ${notice.kind === "bad" ? "is-bad" : notice.kind === "ok" ? "is-ok" : ""}`} role="status">
           {notice.text}
         </div>
       )}
+      {menu &&
+        createPortal(
+          <div
+            className="fm-drop-menu terminal-menu"
+            role="menu"
+            style={{ left: menu.x, top: menu.y }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!menu.hasSelection}
+              onClick={() => runMenu(() => copyAndReport(termRef.current?.getSelection() ?? ""))}
+            >
+              <Icon name="copy" size={13} />
+              <span>Salin</span>
+              <kbd>Ctrl+C</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canReadClipboard() || statusRef.current !== "connected"}
+              title={canReadClipboard() ? undefined : "Pakai Ctrl+V atau Shift+klik kanan untuk menempel"}
+              onClick={() => runMenu(pasteFromMenu)}
+            >
+              <Icon name="clipboard" size={13} />
+              <span>Tempel</span>
+              <kbd>Ctrl+V</kbd>
+            </button>
+            <button type="button" role="menuitem" onClick={() => runMenu(() => termRef.current?.selectAll())}>
+              <Icon name="grid" size={13} />
+              <span>Pilih semua</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() =>
+                runMenu(() => {
+                  const term = termRef.current;
+                  if (term) copyAndReport(screenText(term));
+                })
+              }
+            >
+              <Icon name="copy" size={13} />
+              <span>Salin layar</span>
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

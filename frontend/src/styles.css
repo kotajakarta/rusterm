@@ -2814,6 +2814,23 @@ kbd {
   background: color-mix(in srgb, var(--bad) 16%, var(--panel-2));
 }
 
+.terminal-toast.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 60%, transparent);
+  background: color-mix(in srgb, var(--ok) 16%, var(--panel-2));
+}
+
+/* Right-click menu of a terminal (copy, paste, select all, copy screen). */
+.terminal-menu {
+  min-width: 200px;
+}
+
+.terminal-menu kbd {
+  margin-left: auto;
+  color: var(--faint);
+  font-family: inherit;
+  font-size: 11px;
+}
+
 .terminal-host .xterm-viewport {
   scrollbar-color: var(--line-strong) transparent;
 }

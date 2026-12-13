@@ -1397,6 +1397,15 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
                     >
                       <Icon name="search" size={13} />
                     </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => controllers.current.get(tab.id)?.copy()}
+                      aria-label="Salin teks terminal"
+                      title="Salin teks yang diblok, atau seluruh layar jika tidak ada yang diblok"
+                    >
+                      <Icon name="copy" size={13} />
+                    </button>
                     {multiPane && (
                       <button
                         type="button"
