@@ -1375,12 +1375,13 @@ export function App({ onLock }: { onLock: () => Promise<void> }) {
                     {hasPaths && (
                       <button
                         type="button"
-                        className="btn btn-small pane-btn"
+                        className="icon-btn"
                         disabled={tab.status !== "connected"}
                         onClick={() => setDialog({ kind: "jump", tabId: tab.id })}
+                        aria-label="Pindah path"
                         title="Pindah ke path tersimpan lain di terminal ini (Alt+J)"
                       >
-                        <Icon name="jump" size={13} /> Pindah path
+                        <Icon name="jump" size={13} />
                       </button>
                     )}
                     {(tab.status === "closed" || tab.status === "error") && (

@@ -6,10 +6,11 @@ import {
   MAX_FONT_SIZE,
   MIN_FONT_SIZE,
   layoutDimensions,
+  layoutIcon,
   type LayoutKind,
 } from "../layout";
 import { computeTabScrollState, filterOpenTabs, type TabScrollState } from "../tabStrip";
-import { Icon, type IconName } from "./Icon";
+import { Icon } from "./Icon";
 import { SnapLayoutPicker } from "./SnapLayoutPicker";
 
 interface TabBarProps {
@@ -56,11 +57,6 @@ const STATUS_LABEL: Record<Tab["status"], string> = {
   closed: "Terputus",
   error: "Gagal",
 };
-
-const MAIN_LAYOUTS: { kind: LayoutKind; label: string; icon: IconName }[] = [
-  { kind: "1", label: "Full screen (Satu panel)", icon: "layout1" },
-  { kind: "2h", label: "Split atas & bawah (Dua baris)", icon: "layout2h" },
-];
 
 export function TabBar({
   tabs,
@@ -234,11 +230,12 @@ export function TabBar({
             role="tab"
             aria-selected={workspaceMode === "terminal"}
             className={`workspace-mode-btn${workspaceMode === "terminal" ? " is-active" : ""}`}
+            aria-label="Terminal"
             onClick={() => onChangeWorkspaceMode("terminal")}
             title="Mode Terminal"
           >
             <Icon name="terminal" size={13} />
-            <span>Terminal</span>
+            {workspaceMode === "terminal" && <span>Terminal</span>}
           </button>
           {servers.size > 0 && onOpenFiles && (
             <button
@@ -246,11 +243,12 @@ export function TabBar({
               role="tab"
               aria-selected={workspaceMode === "files"}
               className={`workspace-mode-btn${workspaceMode === "files" ? " is-active" : ""}`}
+              aria-label="File"
               onClick={onOpenFiles}
               title="Buka File Manager (Cockpit) untuk server terminal aktif"
             >
               <Icon name="folder" size={13} />
-              <span>File</span>
+              {workspaceMode === "files" && <span>File</span>}
             </button>
           )}
           {servers.size > 0 && onOpenContainers && (
@@ -259,11 +257,12 @@ export function TabBar({
               role="tab"
               aria-selected={workspaceMode === "containers"}
               className={`workspace-mode-btn${workspaceMode === "containers" ? " is-active" : ""}`}
+              aria-label="Containers"
               onClick={onOpenContainers}
               title="Buka modul Containers (Podman / Docker) untuk server terminal aktif"
             >
               <Icon name="box" size={13} />
-              <span>Containers</span>
+              {workspaceMode === "containers" && <span>Containers</span>}
             </button>
           )}
           {onOpenDatabase && (
@@ -272,11 +271,12 @@ export function TabBar({
               role="tab"
               aria-selected={workspaceMode === "database"}
               className={`workspace-mode-btn${workspaceMode === "database" ? " is-active" : ""}`}
+              aria-label="Database"
               onClick={onOpenDatabase}
               title="Buka Database Client (PostgreSQL, MySQL, SQLite)"
             >
               <Icon name="database" size={13} />
-              <span>Database</span>
+              {workspaceMode === "database" && <span>Database</span>}
             </button>
           )}
           {onOpenStorage && (
@@ -285,11 +285,12 @@ export function TabBar({
               role="tab"
               aria-selected={workspaceMode === "storage"}
               className={`workspace-mode-btn${workspaceMode === "storage" ? " is-active" : ""}`}
+              aria-label="Storage"
               onClick={onOpenStorage}
               title="Buka Object Storage (S3, Cloudflare R2, MinIO)"
             >
               <Icon name="cloud" size={13} />
-              <span>Storage</span>
+              {workspaceMode === "storage" && <span>Storage</span>}
             </button>
           )}
         </div>
@@ -591,7 +592,7 @@ export function TabBar({
           title="Kecilkan ukuran huruf terminal (Alt+-)"
           aria-label="Kecilkan ukuran huruf terminal"
         >
-          A−
+          −
         </button>
         <button
           type="button"
@@ -600,7 +601,7 @@ export function TabBar({
           title={`Ukuran huruf ${fontSize}px — klik untuk reset ke ${DEFAULT_FONT_SIZE}px (Alt+0)`}
           aria-label={`Ukuran huruf ${fontSize} piksel, klik untuk reset`}
         >
-          {fontSize}px
+          {fontSize}
         </button>
         <button
           type="button"
@@ -610,7 +611,7 @@ export function TabBar({
           title="Besarkan ukuran huruf terminal (Alt+=)"
           aria-label="Besarkan ukuran huruf terminal"
         >
-          A+
+          +
         </button>
       </div>
       {visibleIds.size > 1 && onToggleBroadcast && (
@@ -629,45 +630,32 @@ export function TabBar({
           <Icon name="broadcast" size={15} />
         </button>
       )}
-      <div className="layout-switch" role="radiogroup" aria-label="Tata letak terminal" ref={pickerRef}>
-        {MAIN_LAYOUTS.map((item) => (
-          <button
-            key={item.kind}
-            type="button"
-            role="radio"
-            aria-checked={layout === item.kind}
-            className={`icon-btn${layout === item.kind ? " is-on" : ""}`}
-            data-layout={item.kind}
-            onClick={() => {
-              setShowPicker(false);
-              setShowSnapPicker(false);
-              onLayout(item.kind);
-            }}
-            title={item.label}
-            aria-label={item.label}
-          >
-            <Icon name={item.icon} size={15} />
-          </button>
-        ))}
-
+      <div className="layout-switch" ref={pickerRef}>
         <button
           type="button"
-          role="radio"
-          aria-checked={(layout !== "1" && layout !== "2h") || showSnapPicker}
-          className={`icon-btn snap-toggle-btn${(layout !== "1" && layout !== "2h") || showSnapPicker ? " is-on" : ""}`}
+          className={`icon-btn layout-menu-btn${showSnapPicker || showPicker ? " is-on" : ""}`}
           onClick={() => {
             setShowSnapPicker((v) => !v);
             setShowPicker(false);
           }}
-          title="Snap Layouts & Split lainnya (Alt+S)"
-          aria-label="Snap Layouts & Split lainnya"
+          // The picker closes itself on any outside pointerdown; without this a click on
+          // the open button would close it and the click would reopen it at once.
+          onPointerDown={(e) => e.stopPropagation()}
+          aria-haspopup="dialog"
+          aria-expanded={showSnapPicker}
+          title="Tata letak panel"
+          aria-label="Tata letak panel"
         >
-          <Icon name="layoutSnap" size={15} />
+          <Icon name={layoutIcon(layout)} size={15} />
         </button>
 
         {showSnapPicker && (
           <SnapLayoutPicker
             currentLayout={layout}
+            onSelectLayout={(kind) => {
+              setShowSnapPicker(false);
+              onLayout(kind);
+            }}
             onSelectSnap={(kind, slotIndex) => {
               setShowSnapPicker(false);
               onLayout(kind, slotIndex);
@@ -757,10 +745,14 @@ export function TabBar({
           </div>
         )}
       </div>
-      <button type="button" className="palette-btn" onClick={onOpenPalette} title="Lompat ke proyek (Alt+P)">
+      <button
+        type="button"
+        className="palette-btn"
+        onClick={onOpenPalette}
+        title="Lompat ke proyek (Alt+P)"
+        aria-label="Lompat ke proyek"
+      >
         <Icon name="search" size={14} />
-        <span>Lompat ke proyek</span>
-        <kbd>Alt+P</kbd>
       </button>
       {updateInfo?.has_update && onOpenUpdate && (
         <button

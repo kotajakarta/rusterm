@@ -1,6 +1,8 @@
 // Which open tabs are shown in which pane of the split view. Pure functions so
 // the rules are easy to test; App keeps a PaneState in React state.
 
+import type { IconName } from "./components/Icon";
+
 export type LayoutKind =
   | "1"
   | "2v"
@@ -263,6 +265,18 @@ export function layoutDimensions(layout: LayoutKind): {
     cols: def.cols,
     slots: def.slots,
   };
+}
+
+/** Icon for the header's single layout button: the shape of the current split. */
+export function layoutIcon(layout: LayoutKind): IconName {
+  if (layout.startsWith("win-")) return "layoutSnap";
+  const { rows, cols } = layoutDimensions(layout);
+  if (rows === 1 && cols === 1) return "layout1";
+  if (rows === 2 && cols === 1) return "layout2h";
+  if (rows === 1 && cols === 2) return "layout2v";
+  if (rows === 1 && cols === 3) return "layout3v";
+  if (rows === 2 && cols === 2) return "layout4";
+  return "layoutCustom";
 }
 
 export function gridTemplateAreasFor(rows: number, cols: number): string {

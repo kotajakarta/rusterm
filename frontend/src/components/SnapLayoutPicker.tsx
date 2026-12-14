@@ -1,9 +1,16 @@
 import { useEffect, useRef } from "react";
 import { SNAP_LAYOUTS, type LayoutKind } from "../layout";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
+
+const QUICK_LAYOUTS: { kind: LayoutKind; label: string; icon: IconName }[] = [
+  { kind: "1", label: "Satu panel", icon: "layout1" },
+  { kind: "2h", label: "Atas & bawah", icon: "layout2h" },
+];
 
 interface SnapLayoutPickerProps {
   currentLayout: LayoutKind;
+  /** Full-screen and top/bottom split, shown as a quick row above the snap cards. */
+  onSelectLayout?: (layout: LayoutKind) => void;
   onSelectSnap: (layout: LayoutKind, targetSlot: number) => void;
   onClose: () => void;
   onOpenCustomGrid: () => void;
@@ -11,6 +18,7 @@ interface SnapLayoutPickerProps {
 
 export function SnapLayoutPicker({
   currentLayout,
+  onSelectLayout,
   onSelectSnap,
   onClose,
   onOpenCustomGrid,
@@ -58,6 +66,23 @@ export function SnapLayoutPicker({
           <Icon name="layoutCustom" size={13} />
         </button>
       </div>
+
+      {onSelectLayout && (
+        <div className="snap-quick-row" role="group" aria-label="Tata letak cepat">
+          {QUICK_LAYOUTS.map((item) => (
+            <button
+              key={item.kind}
+              type="button"
+              className={`snap-quick-btn${currentLayout === item.kind ? " is-active" : ""}`}
+              aria-pressed={currentLayout === item.kind}
+              onClick={() => onSelectLayout(item.kind)}
+            >
+              <Icon name={item.icon} size={14} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="snap-cards-grid" role="group" aria-label="Pilihan template tata letak">
         {SNAP_LAYOUTS.map((layout) => {

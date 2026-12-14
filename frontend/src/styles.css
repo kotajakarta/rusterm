@@ -1760,7 +1760,7 @@ h3 {
 .tabbar {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: 6px;
   min-height: 42px;
   padding: 6px 8px 0;
   background: var(--bg);
@@ -1948,7 +1948,7 @@ h3 {
   align-items: center;
   gap: 8px;
   min-width: 96px;
-  max-width: 230px;
+  max-width: 180px;
   height: 35px;
   padding: 0 6px 0 12px;
   border-radius: var(--r-md) var(--r-md) 0 0;
@@ -2062,9 +2062,9 @@ h3 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
+  min-width: 20px;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 1px solid transparent;
   border-radius: var(--r-sm);
   background: none;
@@ -2130,7 +2130,7 @@ h3 {
 .font-step-btn,
 .font-size-badge {
   height: 24px;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--r-sm);
   background: none;
@@ -2176,11 +2176,6 @@ h3 {
 .layout-switch .icon-btn.is-on {
   background: var(--panel-2);
   color: var(--accent);
-}
-
-.layout-switch .snap-toggle-btn.is-on {
-  color: #0078d4;
-  border-color: rgba(0, 120, 212, 0.4);
 }
 
 /* ---------- Windows 11 Snap Layouts Popover ---------- */
@@ -2255,6 +2250,37 @@ h3 {
   background: var(--panel);
   color: var(--text);
   border-color: var(--line-strong);
+}
+
+.snap-quick-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.snap-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.snap-quick-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.snap-quick-btn.is-active {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .snap-cards-grid {
@@ -2465,10 +2491,12 @@ h3 {
 .palette-btn {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  width: 30px;
   height: 30px;
   margin-bottom: 5px;
-  padding: 0 8px 0 10px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--panel);
@@ -3639,11 +3667,6 @@ button.picker-item:hover {
     background: rgba(6, 10, 9, 0.58);
   }
 
-  .palette-btn span,
-  .palette-btn kbd {
-    display: none;
-  }
-
   .font-switch {
     display: none;
   }
@@ -3774,7 +3797,7 @@ button.picker-item:hover {
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 9px;
+  padding: 0 7px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -3847,11 +3870,6 @@ button.picker-item:hover {
   .layout-switch .icon-btn {
     width: 34px;
     height: 30px;
-  }
-
-  /* "Dua baris" is also in the Snap picker; keep only full screen + Snap here. */
-  .layout-switch [data-layout="2h"] {
-    display: none;
   }
 
   .snap-picker-popover,
