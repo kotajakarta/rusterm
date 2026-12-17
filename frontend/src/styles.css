@@ -2822,12 +2822,41 @@ kbd {
   user-select: none;
 }
 
+.terminal-scroll-controls {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+  opacity: 0.72;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+
+.terminal-scroll-controls:hover,
+.terminal-scroll-controls:focus-within {
+  opacity: 1;
+  border-color: var(--focus);
+}
+
+.terminal-scroll-btn {
+  width: 28px;
+  height: 28px;
+  touch-action: manipulation;
+}
+
 .terminal-toast {
   position: absolute;
-  right: 12px;
-  bottom: 10px;
+  right: 58px;
+  bottom: 14px;
   z-index: 5;
-  max-width: min(420px, calc(100% - 24px));
+  max-width: min(420px, calc(100% - 74px));
   padding: 6px 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);

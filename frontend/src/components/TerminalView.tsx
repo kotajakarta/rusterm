@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -18,6 +18,7 @@ import { applyModifiers, specialKeySequence, type ModifierState, type SpecialKey
 import { formatPastedPaths, pickImages } from "../paste";
 import { movedBeyond, screenLines, visibleText } from "../terminalCopy";
 import { STALE_MODES_RESET } from "../terminalModes";
+import { scrollAnchorPoint, scrollStepEvents, scrollWheelDelta, type ScrollDirection } from "../terminalScroll";
 import { findBufferMatches, stepMatchIndex, type BufferSearchMatch } from "../terminalSearch";
 import type { ControlMessage, Tab, TabStatus } from "../types";
 import { Icon } from "./Icon";
@@ -116,6 +117,9 @@ const FLING_FRICTION = 0.95;
 const FLING_MIN_VELOCITY = 0.25;
 const FLING_STOP_VELOCITY = 0.03;
 const FLING_MAX_PAUSE_MS = 80;
+/** Delay before press-and-hold on scroll buttons starts repeating, and repeat interval. */
+const SCROLL_HOLD_DELAY_MS = 320;
+const SCROLL_HOLD_INTERVAL_MS = 85;
 
 export function TerminalView({
   tab,
@@ -148,6 +152,8 @@ export function TerminalView({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<ContextMenu | null>(null);
   const openSearchRef = useRef<() => void>(() => {});
+  const scrollHoldTimeoutRef = useRef<number>(0);
+  const scrollHoldIntervalRef = useRef<number>(0);
   const callbacks = useRef({ onStatus, onReconnect, onActivity, onConsumeModifiers, onStepFontSize, onBroadcastData });
   callbacks.current = { onStatus, onReconnect, onActivity, onConsumeModifiers, onStepFontSize, onBroadcastData };
   visibleRef.current = visible;
@@ -777,6 +783,64 @@ export function TerminalView({
     };
   }, [menu]);
 
+  const stopScrollHold = () => {
+    if (scrollHoldTimeoutRef.current) {
+      window.clearTimeout(scrollHoldTimeoutRef.current);
+      scrollHoldTimeoutRef.current = 0;
+    }
+    if (scrollHoldIntervalRef.current) {
+      window.clearInterval(scrollHoldIntervalRef.current);
+      scrollHoldIntervalRef.current = 0;
+    }
+  };
+
+  useEffect(() => {
+    if (!visible || !focused) stopScrollHold();
+    return () => stopScrollHold();
+  }, [visible, focused]);
+
+  const scrollTerminal = (direction: ScrollDirection) => {
+    const term = termRef.current;
+    const screen = term?.element?.querySelector<HTMLElement>(".xterm-screen");
+    if (!term || !screen || term.rows === 0) return;
+    const rect = screen.getBoundingClientRect();
+    const rowHeight = rect.height / term.rows;
+    if (rowHeight <= 0) return;
+    const tracksMouse = term.modes.mouseTrackingMode !== "none";
+    const count = scrollStepEvents(term.rows, tracksMouse);
+    const deltaY = scrollWheelDelta(direction, rowHeight);
+    const { clientX, clientY } = scrollAnchorPoint(rect);
+    for (let i = 0; i < count; i++) {
+      screen.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY,
+          deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+          clientX,
+          clientY,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  };
+
+  const startScrollHold = (direction: ScrollDirection, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    stopScrollHold();
+    scrollTerminal(direction);
+    scrollHoldTimeoutRef.current = window.setTimeout(() => {
+      scrollHoldTimeoutRef.current = 0;
+      scrollHoldIntervalRef.current = window.setInterval(() => scrollTerminal(direction), SCROLL_HOLD_INTERVAL_MS);
+    }, SCROLL_HOLD_DELAY_MS);
+  };
+
+  const endScrollHold = () => {
+    stopScrollHold();
+    termRef.current?.focus();
+  };
+
   const pasteFromMenu = () => {
     const term = termRef.current;
     if (!term || statusRef.current !== "connected") return;
@@ -908,6 +972,51 @@ export function TerminalView({
         </div>
       )}
       <div className="terminal-host" ref={containerRef} />
+      {focused && (
+        <div
+          className="terminal-scroll-controls"
+          role="group"
+          aria-label="Gulir terminal"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="icon-btn terminal-scroll-btn"
+            onPointerDown={(event) => startScrollHold("up", event)}
+            onPointerUp={endScrollHold}
+            onPointerCancel={stopScrollHold}
+            onPointerLeave={stopScrollHold}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                scrollTerminal("up");
+              }
+            }}
+            title="Gulir ke atas (klik atau tahan)"
+            aria-label="Gulir ke atas"
+          >
+            <Icon name="up" size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn terminal-scroll-btn"
+            onPointerDown={(event) => startScrollHold("down", event)}
+            onPointerUp={endScrollHold}
+            onPointerCancel={stopScrollHold}
+            onPointerLeave={stopScrollHold}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                scrollTerminal("down");
+              }
+            }}
+            title="Gulir ke bawah (klik atau tahan)"
+            aria-label="Gulir ke bawah"
+          >
+            <Icon name="down" size={14} />
+          </button>
+        </div>
+      )}
       {notice && (
         <div className={`terminal-toast ${notice.kind === "bad" ? "is-bad" : notice.kind === "ok" ? "is-ok" : ""}`} role="status">
           {notice.text}
